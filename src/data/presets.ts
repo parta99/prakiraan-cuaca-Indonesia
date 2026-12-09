@@ -1,0 +1,68 @@
+import type { WeatherPreset } from '../types/bmkg';
+
+export const DEFAULT_PRESETS: WeatherPreset[] = [
+  {
+    adm4: '31.71.03.1001',
+    label: 'Jakarta Pusat',
+    sublabel: 'Kemayoran • DKI Jakarta',
+    lat: -6.1647,
+    lon: 106.8454,
+    tzShort: 'WIB',
+  },
+  {
+    adm4: '32.73.01.1001',
+    label: 'Bandung',
+    sublabel: 'Sukarasa • Jawa Barat',
+    lat: -6.8712,
+    lon: 107.5892,
+    tzShort: 'WIB',
+  },
+  {
+    adm4: '34.71.01.1001',
+    label: 'Yogyakarta',
+    sublabel: 'Kricak • DI Yogyakarta',
+    lat: -7.7751,
+    lon: 110.3612,
+    tzShort: 'WIB',
+  },
+  {
+    adm4: '35.78.02.1001',
+    label: 'Surabaya',
+    sublabel: 'Sidosermo • Jawa Timur',
+    lat: -7.3112,
+    lon: 112.7484,
+    tzShort: 'WIB',
+  },
+  {
+    adm4: '51.71.03.1005',
+    label: 'Denpasar',
+    sublabel: 'Dauh Puri • Bali',
+    lat: -8.6626,
+    lon: 115.2116,
+    tzShort: 'WITA',
+  },
+  {
+    adm4: '12.71.01.1001',
+    label: 'Medan',
+    sublabel: 'Pasar Baru • Sumatera Utara',
+    lat: 3.5861,
+    lon: 98.6865,
+    tzShort: 'WIB',
+  },
+  {
+    adm4: '73.71.01.1001',
+    label: 'Makassar',
+    sublabel: 'Bontorannu • Sulawesi Selatan',
+    lat: -5.1618,
+    lon: 119.4106,
+    tzShort: 'WITA',
+  },
+  {
+    adm4: '91.71.01.1001',
+    label: 'Jayapura',
+    sublabel: 'Gurabesi • Papua',
+    lat: -2.5337,
+    lon: 140.7181,
+    tzShort: 'WIT',
+  },
+];
