@@ -207,3 +207,203 @@ export function findNearestPreset(
   }
   return nearest;
 }
+
+const BMKG_BASE = 'https://api.bmkg.go.id/publik/prakiraan-cuaca';
+const WILAYAH_BASE = 'https://wilayah.id/api';
+
+const WEATHER_TTL_MS = 3 * 60 * 1000; // 3 menit
+const WILAYAH_TTL_MS = 24 * 60 * 60 * 1000; // 24 jam
+const FETCH_TIMEOUT_MS = 10000;
+
+const ADM4_RE = /^\d{2}\.\d{2}\.\d{2}\.\d{4}$/;
+const ADM1_RE = /^\d{2}$/;
+const ADM2_RE = /^\d{2}\.\d{2}$/;
+const ADM3_RE = /^\d{2}\.\d{2}\.\d{2}$/;
+
+interface CacheEntry<T> {
+  fetchedAt: number;
+  data: T;
+}
+
+const memoryCache = new Map<string, CacheEntry<unknown>>();
+
+function readCache<T>(key: string, ttlMs: number): CacheEntry<T> | null {
+  const now = Date.now();
+  const mem = memoryCache.get(key) as CacheEntry<T> | undefined;
+  if (mem && now - mem.fetchedAt < ttlMs) {
+    return mem;
+  }
+
+  try {
+    const raw = sessionStorage.getItem(`bmkg_cache:${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CacheEntry<T>;
+    if (typeof parsed?.fetchedAt === 'number' && now - parsed.fetchedAt < ttlMs) {
+      memoryCache.set(key, parsed);
+      return parsed;
+    }
+  } catch {
+    // Abaikan jika sessionStorage tidak tersedia
+  }
+  return null;
+}
+
+function writeCache<T>(key: string, data: T): CacheEntry<T> {
+  const entry: CacheEntry<T> = { fetchedAt: Date.now(), data };
+  memoryCache.set(key, entry);
+  try {
+    sessionStorage.setItem(`bmkg_cache:${key}`, JSON.stringify(entry));
+  } catch {
+    // Abaikan jika kuota storage penuh
+  }
+  return entry;
+}
+
+async function fetchJsonWithTimeout<T>(url: string): Promise<{ data: T; latencyMs: number }> {
+  const start = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/json',
+      },
+    });
+    const latencyMs = Date.now() - start;
+    if (!res.ok) {
+      const err = new Error(`HTTP ${res.status} saat memuat data`);
+      (err as Error & { status?: number }).status = res.status;
+      throw err;
+    }
+    const data = (await res.json()) as T;
+    return { data, latencyMs };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchWeatherByAdm4<T = Record<string, unknown>>(
+  adm4: string,
+  force = false
+): Promise<T> {
+  const cleanAdm4 = adm4.trim();
+  if (!ADM4_RE.test(cleanAdm4)) {
+    throw new Error('Format kode wilayah adm4 tidak valid. Contoh: 31.71.03.1001');
+  }
+
+  const cacheKey = `weather:${cleanAdm4}`;
+  const cached = !force ? readCache<T>(cacheKey, WEATHER_TTL_MS) : null;
+  if (cached) {
+    return {
+      ...(cached.data as Record<string, unknown>),
+      _meta: {
+        ...((cached.data as { _meta?: Record<string, unknown> })._meta || {}),
+        cached: true,
+        cacheAgeSeconds: Math.round((Date.now() - cached.fetchedAt) / 1000),
+      },
+    } as T;
+  }
+
+  const sourceUrl = `${BMKG_BASE}?adm4=${encodeURIComponent(cleanAdm4)}`;
+  const { data, latencyMs } = await fetchJsonWithTimeout<
+    T & { lokasi?: unknown; data?: unknown[] }
+  >(sourceUrl);
+
+  if (!data?.lokasi || !Array.isArray(data?.data) || data.data.length === 0) {
+    throw new Error('Data cuaca untuk kode wilayah ini tidak tersedia di BMKG.');
+  }
+
+  const payload = {
+    ...data,
+    _meta: {
+      adm4: cleanAdm4,
+      sourceUrl,
+      fetchedAt: new Date().toISOString(),
+      cached: false,
+      cacheAgeSeconds: 0,
+      latencyMs,
+      stale: false,
+    },
+  } as T;
+
+  writeCache(cacheKey, payload);
+  return payload;
+}
+
+export async function fetchWeatherBatch<T = Record<string, unknown>>(codes: string[]) {
+  const validCodes = codes
+    .map((c) => c.trim())
+    .filter((c) => ADM4_RE.test(c))
+    .slice(0, 10);
+
+  if (validCodes.length === 0) {
+    throw new Error('Minimal satu kode adm4 valid diperlukan.');
+  }
+
+  const results = await Promise.allSettled(
+    validCodes.map((code) => fetchWeatherByAdm4<T>(code, false))
+  );
+
+  return results.map((result, idx) => {
+    const adm4 = validCodes[idx];
+    if (result.status === 'fulfilled') {
+      return { adm4, ok: true as const, data: result.value };
+    }
+    return {
+      adm4,
+      ok: false as const,
+      error: result.reason instanceof Error ? result.reason.message : 'Gagal memuat',
+    };
+  });
+}
+
+export interface WilayahItem {
+  code: string;
+  name: string;
+}
+
+async function fetchWilayahCached(cacheKey: string, url: string): Promise<WilayahItem[]> {
+  const cached = readCache<WilayahItem[]>(cacheKey, WILAYAH_TTL_MS);
+  if (cached) return cached.data;
+
+  const { data } = await fetchJsonWithTimeout<{ data?: WilayahItem[] }>(url);
+  const items = Array.isArray(data?.data) ? data.data : [];
+  writeCache(cacheKey, items);
+  return items;
+}
+
+export function fetchProvinces(): Promise<WilayahItem[]> {
+  return fetchWilayahCached('wilayah:provinces', `${WILAYAH_BASE}/provinces.json`);
+}
+
+export function fetchRegencies(provinceCode: string): Promise<WilayahItem[]> {
+  if (!ADM1_RE.test(provinceCode)) {
+    return Promise.reject(new Error('Kode provinsi tidak valid.'));
+  }
+  return fetchWilayahCached(
+    `wilayah:regencies:${provinceCode}`,
+    `${WILAYAH_BASE}/regencies/${provinceCode}.json`
+  );
+}
+
+export function fetchDistricts(regencyCode: string): Promise<WilayahItem[]> {
+  if (!ADM2_RE.test(regencyCode)) {
+    return Promise.reject(new Error('Kode kab/kota tidak valid.'));
+  }
+  return fetchWilayahCached(
+    `wilayah:districts:${regencyCode}`,
+    `${WILAYAH_BASE}/districts/${regencyCode}.json`
+  );
+}
+
+export function fetchVillages(districtCode: string): Promise<WilayahItem[]> {
+  if (!ADM3_RE.test(districtCode)) {
+    return Promise.reject(new Error('Kode kecamatan tidak valid.'));
+  }
+  return fetchWilayahCached(
+    `wilayah:villages:${districtCode}`,
+    `${WILAYAH_BASE}/villages/${districtCode}.json`
+  );
+}
